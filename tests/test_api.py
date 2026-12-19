@@ -1,3 +1,4 @@
+import dataclasses
 from unittest.mock import patch
 
 import httpx
@@ -882,6 +883,56 @@ def test_benchmark_repo(client):
     assert body["type"] == "repo"
     assert isinstance(body["python_ms"], float)
     assert body["python_ms"] >= 0
+
+
+def _benchmark_with_go_failure(tmp_path, exc):
+    secret_url = "http://internal-go.secret.example:9999"
+    counter: dict = {}
+    app = create_app(dataclasses.replace(_settings(tmp_path), go_backend_url=secret_url))
+
+    def override_client(_token: str = Depends(require_token)):
+        gh = _mock_github(counter, token=_token)
+        try:
+            yield gh
+        finally:
+            gh.close()
+
+    app.dependency_overrides[get_client] = override_client
+    with TestClient(app) as c, patch("httpx.get", side_effect=exc):
+        r = c.get(
+            "/api/benchmark?url=https://github.com/octocat",
+            headers={"X-GitHub-Token": "abc"},
+        )
+    return r, secret_url
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (
+            httpx.ConnectError("conn refused http://internal-go.secret.example:9999/api"),
+            "connect_error",
+        ),
+        (httpx.ReadTimeout("timed out http://internal-go.secret.example:9999/api"), "timeout"),
+        (RuntimeError("boom http://internal-go.secret.example:9999"), "error"),
+    ],
+)
+def test_benchmark_go_error_is_short_class_without_url(tmp_path, exc, expected):
+    r, secret_url = _benchmark_with_go_failure(tmp_path, exc)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["go_error"] == expected
+    assert "secret" not in r.text
+    assert secret_url not in r.text
+
+
+def test_benchmark_go_error_http_status(tmp_path):
+    req = httpx.Request("GET", "http://internal-go.secret.example:9999/api/analyze")
+    resp = httpx.Response(502, request=req)
+    exc = httpx.HTTPStatusError("bad gateway", request=req, response=resp)
+    r, _ = _benchmark_with_go_failure(tmp_path, exc)
+    assert r.json()["go_error"] == "http_502"
+    assert "secret" not in r.text
 
 
 def test_benchmark_unsupported_url(client):

@@ -527,8 +527,17 @@ def _register_routes(app: FastAPI) -> None:
                 resp.raise_for_status()
                 go_ms = round((time.perf_counter() - t1) * 1000, 1)
             except Exception as exc:
-                go_error = f"{type(exc).__name__}: {exc}"
-                logger.warning("benchmark: Go backend call failed: %s", go_error)
+                # Return only a short class; the raw exception text carries the
+                # backend URL/host, so it stays in the log (Issue #235).
+                if isinstance(exc, _httpx.TimeoutException):
+                    go_error = "timeout"
+                elif isinstance(exc, _httpx.ConnectError):
+                    go_error = "connect_error"
+                elif isinstance(exc, _httpx.HTTPStatusError):
+                    go_error = f"http_{exc.response.status_code}"
+                else:
+                    go_error = "error"
+                logger.warning("benchmark: Go backend call failed: %s: %s", type(exc).__name__, exc)
 
         go_available = go_ms is not None
         speedup = round(python_ms / go_ms, 2) if go_ms is not None and go_ms > 0 else None
