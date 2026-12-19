@@ -406,16 +406,21 @@ func writeGitHubError(w http.ResponseWriter, err error) {
 	// GitHub timed out). Surface those distinctly instead of a generic 502,
 	// which would otherwise mask "the request context ended" as "upstream is
 	// broken".
+	//
+	// err.Error() may embed the full upstream URL, resolved IP and port
+	// (*url.Error), so it is logged server-side only and the client gets a
+	// fixed message.
+	log.Printf("upstream request failed: %v", err)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, err.Error())
+		writeError(w, http.StatusGatewayTimeout, "upstream request timed out")
 	case errors.Is(err, context.Canceled):
 		// 499 (Client Closed Request) is the de facto convention (nginx) for
 		// "the client went away before we finished"; net/http has no matching
 		// constant.
-		writeError(w, 499, err.Error())
+		writeError(w, 499, "request canceled")
 	default:
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, "upstream request failed")
 	}
 }
 
