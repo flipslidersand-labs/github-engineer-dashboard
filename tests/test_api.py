@@ -1021,3 +1021,35 @@ def test_review_rate_limit_zero_disables(tmp_path):
     with TestClient(app) as c:
         for _ in range(3):
             assert c.get(_REVIEW_URL).status_code != 429
+
+
+_BENCH_URL = "/api/benchmark?url=https://github.com/torvalds/linux"
+
+
+def test_benchmark_rate_limited_per_ip(tmp_path):
+    app = create_app(_settings(tmp_path, benchmark_rate_limit_per_min=2))
+
+    def override_client(_token: str = Depends(require_token)):
+        gh = _mock_github({}, token=_token)
+        try:
+            yield gh
+        finally:
+            gh.close()
+
+    app.dependency_overrides[get_client] = override_client
+    h = {"X-GitHub-Token": "abc"}
+    with TestClient(app) as c:
+        assert c.get(_BENCH_URL, headers=h).status_code == 200
+        assert c.get(_BENCH_URL, headers=h).status_code == 200
+        r = c.get(_BENCH_URL, headers=h)
+        assert r.status_code == 429
+        assert "Retry-After" in r.headers
+        # other endpoints are not limited
+        assert c.get("/api/rate-limit", headers=h).status_code == 200
+
+
+def test_benchmark_rate_limit_zero_disables(tmp_path):
+    app = create_app(_settings(tmp_path, benchmark_rate_limit_per_min=0))
+    with TestClient(app) as c:
+        for _ in range(3):
+            assert c.get(_BENCH_URL).status_code != 429
