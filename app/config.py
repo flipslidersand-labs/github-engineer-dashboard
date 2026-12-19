@@ -22,6 +22,8 @@ class Settings:
     require_client_token: bool = False
     # Max /api/review calls per client IP per minute (0 disables). Paid LLM guard.
     review_rate_limit_per_min: int = 10
+    # Max /api/benchmark calls per client IP per minute (0 disables). Uncached live fetch guard.
+    benchmark_rate_limit_per_min: int = 6
 
     @staticmethod
     def from_env() -> Settings:
@@ -42,5 +44,6 @@ class Settings:
             require_client_token=os.environ.get("REQUIRE_CLIENT_TOKEN", "").strip().lower()
             in ("1", "true", "yes", "on"),
             review_rate_limit_per_min=int(os.environ.get("REVIEW_RATE_LIMIT_PER_MIN", "10")),
+            benchmark_rate_limit_per_min=int(os.environ.get("BENCHMARK_RATE_LIMIT_PER_MIN", "6")),
             cors_origins=tuple(o.strip() for o in origins.split(",") if o.strip()),
         )

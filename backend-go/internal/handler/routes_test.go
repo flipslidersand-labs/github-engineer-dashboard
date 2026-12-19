@@ -1,10 +1,15 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -348,6 +353,40 @@ func TestWriteGitHubErrorPreservesOtherStatusCodes(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", w.Code)
+	}
+}
+
+// TestWriteGitHubErrorHidesNonGitHubErrorDetails verifies that non-gh errors
+// (e.g. *url.Error carrying internal host/IP) are not echoed to the client.
+func TestWriteGitHubErrorHidesNonGitHubErrorDetails(t *testing.T) {
+	dial := &url.Error{
+		Op:  "Get",
+		URL: "https://ghe.internal.example:8443/api/v3/user?token=secret",
+		Err: errors.New("dial tcp 10.1.2.3:8443: connect: connection refused"),
+	}
+	cases := []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"default", dial, http.StatusBadGateway},
+		{"deadline", fmt.Errorf("%w: %w", dial, context.DeadlineExceeded), http.StatusGatewayTimeout},
+		{"canceled", fmt.Errorf("%w: %w", dial, context.Canceled), 499},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			writeGitHubError(w, tc.err)
+			if w.Code != tc.code {
+				t.Fatalf("status = %d, want %d", w.Code, tc.code)
+			}
+			body := w.Body.String()
+			for _, leak := range []string{"ghe.internal", "10.1.2.3", "8443", "secret"} {
+				if strings.Contains(body, leak) {
+					t.Errorf("body leaks %q: %s", leak, body)
+				}
+			}
+		})
 	}
 }
 
