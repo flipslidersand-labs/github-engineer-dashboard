@@ -1,3 +1,4 @@
+import uuid
 from unittest.mock import patch
 
 import httpx
@@ -280,6 +281,24 @@ def test_incoming_request_id_is_echoed_back(client):
     r = client.get("/healthz", headers={"X-Request-ID": "test-fixed-id-123"})
     assert r.status_code == 200
     assert r.headers["X-Request-ID"] == "test-fixed-id-123"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["has space", "request_id=forged x", "a" * 65, "a" * 129, "bad/char"],
+)
+def test_invalid_incoming_request_id_is_replaced(client, bad):
+    r = client.get("/healthz", headers={"X-Request-ID": bad})
+    assert r.status_code == 200
+    rid = r.headers["X-Request-ID"]
+    assert rid != bad
+    assert uuid.UUID(rid)
+
+
+def test_max_length_incoming_request_id_is_kept(client):
+    rid = "a" * 64
+    r = client.get("/healthz", headers={"X-Request-ID": rid})
+    assert r.headers["X-Request-ID"] == rid
 
 
 def test_request_id_differs_across_requests_without_incoming_header(client):
