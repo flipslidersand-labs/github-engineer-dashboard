@@ -18,6 +18,7 @@ import contextvars
 import logging
 import os
 import pathlib
+import re
 import threading
 import time
 import uuid
@@ -58,6 +59,8 @@ logger = logging.getLogger(__name__)
 # FastAPI runs in a worker thread — anyio propagates the current contextvars
 # context into that thread) so it can be attached to log records or forwarded
 # to the Go backend (Issue #164).
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
 request_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "request_id", default=None
 )
@@ -147,8 +150,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # that already has a correlation ID (e.g. a proxy, or the browser
         # replaying a previous request) keeps using it end to end; otherwise
         # generate a fresh one. Always present on the response (Issue #164).
+        # Only a well-formed value is adopted: it lands in log lines, the
+        # response header and the Go backend call, so anything else (spaces,
+        # "request_id=" forgery, very long values) is replaced (Issue #236).
         incoming = request.headers.get("X-Request-ID")
-        request_id = incoming or str(uuid.uuid4())
+        if incoming and _REQUEST_ID_RE.fullmatch(incoming):
+            request_id = incoming
+        else:
+            request_id = str(uuid.uuid4())
         token = request_id_var.set(request_id)
         try:
             response = await call_next(request)
