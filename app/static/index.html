@@ -438,7 +438,7 @@ function mdToHtml(md) {
     .replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>')
     .replace(/^## (.+)$/gm,'<h2>$1</h2>')
     .replace(/^- (.+)$/gm,'<li>$1</li>')
-    .replace(/(<li>.*<\/li>)/s, m => `<ul>${m}</ul>`)
+    .replace(/(?:^<li>.*<\/li>(?:\n|$))+/gm, m => `<ul>${m.trimEnd()}</ul>\n`)
     .replace(/^(?!<[hul])(.+)$/gm,'<p>$1</p>')
     .replace(/<p><\/p>/g,'');
 }
