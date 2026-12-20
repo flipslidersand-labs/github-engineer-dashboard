@@ -89,7 +89,7 @@ Fine-grained PAT（public repos: read）で OK。
 ```bash
 # Python backend / Python バックエンド
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt  # 本番のみなら requirements.txt
 export GITHUB_TOKEN=ghp_xxx
 uvicorn app.main:app --reload --port 8000
 # → http://localhost:8000
