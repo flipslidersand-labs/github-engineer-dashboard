@@ -17,7 +17,7 @@ jobs:
     uses: flipslidersand-labs/qa-workflows/.github/workflows/python-test.yml@main
     with:
       python-version: "3.12"
-      install-command: "pip install -r requirements.txt"
+      install-command: "pip install -r requirements-dev.txt"
       coverage-threshold: 85
       ruff-version: "0.15.18"
       # The self-hosted runner image carries a stale pytest-asyncio install from
