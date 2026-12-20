@@ -60,18 +60,19 @@ func (d *Deps) requireToken(next http.HandlerFunc) http.HandlerFunc {
 				"GitHub token required. Provide the 'X-GitHub-Token' header.")
 			return
 		}
-		// Store token in request context via chi's context helpers isn't needed;
-		// handlers call newClient(r, d) which resolves the token.
-		r.Header.Set("X-GitHub-Token", token) // normalise for newClient
-		next(w, r)
+		// Hand the resolved token to newClient via the request context; the
+		// request headers are left untouched.
+		next(w, r.WithContext(context.WithValue(r.Context(), tokenCtxKey{}, token)))
 	}
 }
 
+// tokenCtxKey is the typed context key for the token resolved by requireToken.
+type tokenCtxKey struct{}
+
+// newClient builds a GitHub client from the token requireToken stored in the
+// request context. It does not resolve tokens itself.
 func newClient(r *http.Request, d *Deps) *gh.Client {
-	token := r.Header.Get("X-GitHub-Token")
-	if token == "" && !d.RequireClientToken {
-		token = d.GithubToken
-	}
+	token, _ := r.Context().Value(tokenCtxKey{}).(string)
 	if d.HTTPClient != nil {
 		return gh.NewWithClient(token, d.GithubAPIURL, d.HTTPClient)
 	}
