@@ -43,6 +43,13 @@ services:
         value: "300"
       - key: GITHUB_API_URL
         value: https://api.github.com
+      # 公開運用: true で GITHUB_TOKEN フォールバックを無効化（X-GitHub-Token 必須、Issue #158/#243）。
+      # 既定は false（運用者が公開運用に切り替えるときに true へ）。
+      - key: REQUIRE_CLIENT_TOKEN
+        value: "false"
+      # /api/* の IP 単位上限（回/分、0 で無効、超過は 429、Issue #243）。
+      - key: API_RATE_LIMIT_PER_MIN
+        value: "30"
       - key: CORS_ORIGINS
         fromService:
           name: github-engineer-dashboard-api

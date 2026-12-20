@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -36,15 +37,22 @@ type Deps struct {
 	// pooled connections instead of a fresh TCP/TLS handshake per request.
 	// Falls back to gh.New's own client if left nil (e.g. in older tests).
 	HTTPClient *http.Client
+	// RateLimitPerMin caps /api/* requests per client IP per minute (429 +
+	// Retry-After). 0 disables it (Issue #243).
+	RateLimitPerMin int
+
+	limiterOnce sync.Once
+	limiter     *ipLimiter
 }
 
 // Register mounts all routes on r.
 func Register(r chi.Router, d *Deps) {
+	api := func(h http.HandlerFunc) http.HandlerFunc { return d.rateLimited(d.requireToken(h)) }
 	r.Get("/healthz", d.healthz)
-	r.Get("/api/rate-limit", d.requireToken(d.rateLimit))
-	r.Get("/api/users/{username}/activity", d.requireToken(d.userActivity))
-	r.Get("/api/analyze", d.requireToken(d.analyze))
-	r.Get("/api/summary", d.requireToken(d.summary))
+	r.Get("/api/rate-limit", api(d.rateLimit))
+	r.Get("/api/users/{username}/activity", api(d.userActivity))
+	r.Get("/api/analyze", api(d.analyze))
+	r.Get("/api/summary", api(d.summary))
 }
 
 // ── middleware ────────────────────────────────────────────────────────────────
