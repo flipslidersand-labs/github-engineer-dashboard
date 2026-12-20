@@ -18,6 +18,7 @@ import contextvars
 import logging
 import os
 import pathlib
+import re
 import threading
 import time
 import uuid
@@ -58,6 +59,8 @@ logger = logging.getLogger(__name__)
 # FastAPI runs in a worker thread — anyio propagates the current contextvars
 # context into that thread) so it can be attached to log records or forwarded
 # to the Go backend (Issue #164).
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
 request_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "request_id", default=None
 )
@@ -147,8 +150,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # that already has a correlation ID (e.g. a proxy, or the browser
         # replaying a previous request) keeps using it end to end; otherwise
         # generate a fresh one. Always present on the response (Issue #164).
+        # Only a well-formed value is adopted: it lands in log lines, the
+        # response header and the Go backend call, so anything else (spaces,
+        # "request_id=" forgery, very long values) is replaced (Issue #236).
         incoming = request.headers.get("X-Request-ID")
-        request_id = incoming or str(uuid.uuid4())
+        if incoming and _REQUEST_ID_RE.fullmatch(incoming):
+            request_id = incoming
+        else:
+            request_id = str(uuid.uuid4())
         token = request_id_var.set(request_id)
         try:
             response = await call_next(request)
@@ -201,19 +210,18 @@ def require_token(
 _REVIEW_LOCK = threading.Lock()
 
 
-def review_rate_limit(request: Request, settings: Settings = Depends(get_settings)) -> None:
-    """Per-client-IP sliding window (60s) for the paid-LLM /api/review route.
+def _rate_limit(request: Request, limit: int, bucket: str, detail: str) -> None:
+    """Per-client-IP sliding window (60s), one independent bucket per route.
 
     Keyed on the socket peer address; X-Forwarded-For is deliberately not trusted
     (spoofable). Behind a reverse proxy all clients share the proxy's bucket.
     """
-    limit = settings.review_rate_limit_per_min
     if limit <= 0:
         return
     now = time.monotonic()
     ip = request.client.host if request.client else "unknown"
     with _REVIEW_LOCK:
-        hits = request.app.state.__dict__.setdefault("review_hits", {})
+        hits = request.app.state.__dict__.setdefault(bucket, {})
         for k in [k for k, v in hits.items() if not v or now - v[-1] >= 60]:
             del hits[k]  # bound memory: drop idle IPs
         recent = [t for t in hits.get(ip, []) if now - t < 60]
@@ -221,11 +229,31 @@ def review_rate_limit(request: Request, settings: Settings = Depends(get_setting
             retry = max(1, int(60 - (now - recent[0])) + 1)
             raise HTTPException(
                 status_code=429,
-                detail="AI review rate limit exceeded. Try again later.",
+                detail=detail,
                 headers={"Retry-After": str(retry)},
             )
         recent.append(now)
         hits[ip] = recent
+
+
+def review_rate_limit(request: Request, settings: Settings = Depends(get_settings)) -> None:
+    """Limit for the paid-LLM /api/review route."""
+    _rate_limit(
+        request,
+        settings.review_rate_limit_per_min,
+        "review_hits",
+        "AI review rate limit exceeded. Try again later.",
+    )
+
+
+def benchmark_rate_limit(request: Request, settings: Settings = Depends(get_settings)) -> None:
+    """Limit for the uncached, upstream-heavy /api/benchmark route."""
+    _rate_limit(
+        request,
+        settings.benchmark_rate_limit_per_min,
+        "benchmark_hits",
+        "Benchmark rate limit exceeded. Try again later.",
+    )
 
 
 def get_client(
@@ -460,7 +488,12 @@ def _register_routes(app: FastAPI) -> None:
             cache.set(cache_key, raw)
             return ReviewResult(**{**raw, "cached": False})
 
-    @app.get("/api/benchmark", response_model=BenchmarkResult, tags=["github"])
+    @app.get(
+        "/api/benchmark",
+        response_model=BenchmarkResult,
+        tags=["github"],
+        dependencies=[Depends(benchmark_rate_limit)],
+    )
     def benchmark(
         url: str,
         token: str = Depends(require_token),
