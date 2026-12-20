@@ -166,6 +166,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers["X-Request-ID"] = request_id
         return response
 
+    csp_sources = ["'self'"]
+    if settings.go_backend_url:
+        csp_sources.append(settings.go_backend_url)
+    # Report-only first: index.html still uses inline script/style, which this
+    # policy would block if enforced (Issue #242).
+    csp = (
+        "default-src 'self'; img-src 'self' https://avatars.githubusercontent.com; "
+        f"connect-src {' '.join(csp_sources)}; frame-ancestors 'none'; base-uri 'none'"
+    )
+
+    @app.middleware("http")
+    async def _security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Content-Security-Policy-Report-Only"] = csp
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
     @app.exception_handler(GitHubError)
     async def _github_error(_req: Request, exc: GitHubError) -> JSONResponse:
         # Only remap 403 -> 429 when GitHub actually signals rate-limit
