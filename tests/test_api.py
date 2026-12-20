@@ -270,6 +270,19 @@ def test_healthz_public(client):
     assert r.json()["status"] == "ok"
 
 
+@pytest.mark.parametrize("path", ["/", "/healthz"])
+def test_security_headers_present(client, path):
+    r = client.get(path)
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.headers["Referrer-Policy"] == "no-referrer"
+    assert r.headers["X-Frame-Options"] == "DENY"
+    csp = r.headers["Content-Security-Policy-Report-Only"]
+    assert "default-src 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert "base-uri 'none'" in csp
+    assert "https://avatars.githubusercontent.com" in csp
+
+
 def test_response_includes_request_id_header(client):
     r = client.get("/healthz")
     assert r.status_code == 200

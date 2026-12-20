@@ -313,7 +313,7 @@ function badges(d, type) {
 function renderUser(d) {
   const events = Object.entries(d.event_counts).sort((a,b)=>b[1]-a[1]);
   const evCards = events.length
-    ? events.map(([t,c])=>`<div class="ev-card"><div class="ev-count">${c}</div><div class="ev-type">${t.replace('Event','')}</div></div>`).join('')
+    ? events.map(([t,c])=>`<div class="ev-card"><div class="ev-count">${c}</div><div class="ev-type">${esc(t.replace('Event',''))}</div></div>`).join('')
     : '<span style="color:#8b949e;">No recent public events.</span>';
 
   const blogHref = d.blog ? safeHref(d.blog) : '';
