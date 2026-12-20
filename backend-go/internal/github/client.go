@@ -619,6 +619,9 @@ func (c *Client) GetIssue(ctx context.Context, username, repo string, number int
 			Issue struct {
 				Number      int `json:"number"`
 				PullRequest any `json:"pull_request"`
+				Repository  struct {
+					FullName string `json:"full_name"`
+				} `json:"repository"`
 			} `json:"issue"`
 		} `json:"source"`
 	}
@@ -643,7 +646,8 @@ func (c *Client) GetIssue(ctx context.Context, username, repo string, number int
 
 	relatedSet := map[int]bool{}
 	for _, e := range timeline {
-		if e.Event == "cross-referenced" && e.Source.Issue.PullRequest != nil {
+		if e.Event == "cross-referenced" && e.Source.Issue.PullRequest != nil &&
+			strings.EqualFold(e.Source.Issue.Repository.FullName, username+"/"+repo) {
 			relatedSet[e.Source.Issue.Number] = true
 		}
 	}
