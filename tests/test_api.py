@@ -91,7 +91,13 @@ def _mock_github(counter: dict, token: str = "test-token") -> GitHubClient:
                 json=[
                     {
                         "event": "cross-referenced",
-                        "source": {"issue": {"number": 99, "pull_request": {"url": "..."}}},
+                        "source": {
+                            "issue": {
+                                "number": 99,
+                                "pull_request": {"url": "..."},
+                                "repository": {"full_name": "torvalds/linux"},
+                            }
+                        },
                     },
                 ],
             )
@@ -513,6 +519,49 @@ def test_analyze_issue_url(client):
     assert d["labels"] == ["bug"]
     assert d["related_prs"] == [99]
     assert d["cached"] is False
+
+
+def test_get_issue_related_prs_same_repo_only():
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/torvalds/linux/issues/5":
+            return httpx.Response(
+                200, json={"number": 5, "title": "t", "state": "open", "labels": []}
+            )
+        if path == "/repos/torvalds/linux/issues/5/timeline":
+            pr = {"url": "..."}
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "event": "cross-referenced",
+                        "source": {
+                            "issue": {
+                                "number": 12,
+                                "pull_request": pr,
+                                "repository": {"full_name": "Torvalds/Linux"},
+                            }
+                        },
+                    },
+                    {
+                        "event": "cross-referenced",
+                        "source": {
+                            "issue": {
+                                "number": 13,
+                                "pull_request": pr,
+                                "repository": {"full_name": "other/repo"},
+                            }
+                        },
+                    },
+                    {"event": "cross-referenced", "source": None},
+                    {"event": "cross-referenced", "source": {"issue": None}},
+                ],
+            )
+        return httpx.Response(404, json={"message": "not found"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    result = GitHubClient("token", client=http).get_issue("torvalds", "linux", 5)
+    assert result["related_prs"] == [12]
 
 
 # ── Issue #153: degraded sub-fetches are marked partial and never cached ────

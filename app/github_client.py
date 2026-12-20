@@ -357,17 +357,16 @@ class GitHubClient:
                 repo,
                 number,
             )
-        related_prs = list(
-            {
-                event["source"]["issue"]["number"]
-                for event in (timeline or [])
-                if (
-                    isinstance(event, dict)
-                    and event.get("event") == "cross-referenced"
-                    and event.get("source", {}).get("issue", {}).get("pull_request")
-                )
-            }
-        )
+        target = f"{username}/{repo}".lower()
+        related_set: set[int] = set()
+        for event in timeline or []:
+            if not isinstance(event, dict) or event.get("event") != "cross-referenced":
+                continue
+            src = (event.get("source") or {}).get("issue") or {}
+            full_name = (src.get("repository") or {}).get("full_name") or ""
+            if src.get("pull_request") and full_name.lower() == target:
+                related_set.add(src["number"])
+        related_prs = list(related_set)
 
         return {
             "number": issue["number"],
