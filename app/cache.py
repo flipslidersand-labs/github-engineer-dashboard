@@ -8,12 +8,15 @@ exhausted: a stale-but-present entry beats an error screen. TTL defaults to
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 import time
 import weakref
 from collections.abc import Callable
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 class SQLiteCache:
@@ -48,38 +51,56 @@ class SQLiteCache:
         self._conn.commit()
 
     def get(self, key: str) -> Any | None:
-        """Return the cached value, or None if missing or expired."""
+        """Return the cached value, or None if missing, expired or unreadable.
+
+        The cache is an optimization: a SQLite error or a corrupt value is a miss,
+        and a corrupt row is dropped so the key does not fail until it expires.
+        """
         now = self._clock()
         with self._lock:
-            row = self._conn.execute(
-                "SELECT value, expires_at FROM cache WHERE key = ?", (key,)
-            ).fetchone()
-            if row is None:
+            try:
+                row = self._conn.execute(
+                    "SELECT value, expires_at FROM cache WHERE key = ?", (key,)
+                ).fetchone()
+                if row is None:
+                    return None
+                value, expires_at = row
+                if expires_at <= now:
+                    self._conn.execute("DELETE FROM cache WHERE key = ?", (key,))
+                    self._conn.commit()
+                    return None
+                try:
+                    return json.loads(value)
+                except ValueError:
+                    logger.warning("cache: dropping corrupt entry for key %r", key)
+                    self._conn.execute("DELETE FROM cache WHERE key = ?", (key,))
+                    self._conn.commit()
+                    return None
+            except sqlite3.Error:
+                logger.warning("cache: get failed for key %r", key, exc_info=True)
                 return None
-            value, expires_at = row
-            if expires_at <= now:
-                self._conn.execute("DELETE FROM cache WHERE key = ?", (key,))
-                self._conn.commit()
-                return None
-        return json.loads(value)
 
     def set(self, key: str, value: Any) -> None:
+        """Store `value`; SQLite failures are logged and swallowed (best effort)."""
         now = self._clock()
         expires_at = now + self._ttl
         payload = json.dumps(value)
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO cache (key, value, expires_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
-                "expires_at = excluded.expires_at",
-                (key, payload, expires_at),
-            )
-            # Drop expired rows periodically; otherwise keys that are never
-            # re-read (e.g. per-token fingerprints) accumulate forever.
-            if now >= self._next_purge:
-                self._conn.execute("DELETE FROM cache WHERE expires_at <= ?", (now,))
-                self._next_purge = now + self._purge_interval
-            self._conn.commit()
+            try:
+                self._conn.execute(
+                    "INSERT INTO cache (key, value, expires_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+                    "expires_at = excluded.expires_at",
+                    (key, payload, expires_at),
+                )
+                # Drop expired rows periodically; otherwise keys that are never
+                # re-read (e.g. per-token fingerprints) accumulate forever.
+                if now >= self._next_purge:
+                    self._conn.execute("DELETE FROM cache WHERE expires_at <= ?", (now,))
+                    self._next_purge = now + self._purge_interval
+                self._conn.commit()
+            except sqlite3.Error:
+                logger.warning("cache: set failed for key %r", key, exc_info=True)
 
     def lock_for(self, key: str) -> threading.Lock:
         """Return a lock scoped to `key`, creating it on first use.
