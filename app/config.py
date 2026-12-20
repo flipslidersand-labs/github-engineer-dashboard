@@ -2,8 +2,30 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
+
+
+def _env_int(name: str, default: int, *, min_value: int | None = None) -> int:
+    """Read an int env var; fall back to ``default`` (with a warning) if invalid.
+
+    Values below ``min_value`` are also replaced by ``default``.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        logger.warning("Invalid %s=%r; using default %d", name, raw, default)
+        return default
+    if min_value is not None and value < min_value:
+        logger.warning("%s=%d is below %d; using default %d", name, value, min_value, default)
+        return default
+    return value
 
 
 @dataclass(frozen=True)
@@ -22,6 +44,8 @@ class Settings:
     require_client_token: bool = False
     # Max /api/review calls per client IP per minute (0 disables). Paid LLM guard.
     review_rate_limit_per_min: int = 10
+    # Max /api/benchmark calls per client IP per minute (0 disables). Uncached live fetch guard.
+    benchmark_rate_limit_per_min: int = 6
 
     @staticmethod
     def from_env() -> Settings:
@@ -38,9 +62,10 @@ class Settings:
             ollama_model=os.environ.get("OLLAMA_MODEL", "qwen2.5-coder:7b"),
             go_backend_url=(os.environ.get("GO_BACKEND_URL", "").rstrip("/") or None),
             cache_db=os.environ.get("CACHE_DB", "cache.db"),
-            cache_ttl_seconds=int(os.environ.get("CACHE_TTL_SECONDS", "300")),
+            cache_ttl_seconds=_env_int("CACHE_TTL_SECONDS", 300, min_value=1),
             require_client_token=os.environ.get("REQUIRE_CLIENT_TOKEN", "").strip().lower()
             in ("1", "true", "yes", "on"),
-            review_rate_limit_per_min=int(os.environ.get("REVIEW_RATE_LIMIT_PER_MIN", "10")),
+            review_rate_limit_per_min=_env_int("REVIEW_RATE_LIMIT_PER_MIN", 10),
+            benchmark_rate_limit_per_min=_env_int("BENCHMARK_RATE_LIMIT_PER_MIN", 6),
             cors_origins=tuple(o.strip() for o in origins.split(",") if o.strip()),
         )

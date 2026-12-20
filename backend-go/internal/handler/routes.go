@@ -60,18 +60,19 @@ func (d *Deps) requireToken(next http.HandlerFunc) http.HandlerFunc {
 				"GitHub token required. Provide the 'X-GitHub-Token' header.")
 			return
 		}
-		// Store token in request context via chi's context helpers isn't needed;
-		// handlers call newClient(r, d) which resolves the token.
-		r.Header.Set("X-GitHub-Token", token) // normalise for newClient
-		next(w, r)
+		// Hand the resolved token to newClient via the request context; the
+		// request headers are left untouched.
+		next(w, r.WithContext(context.WithValue(r.Context(), tokenCtxKey{}, token)))
 	}
 }
 
+// tokenCtxKey is the typed context key for the token resolved by requireToken.
+type tokenCtxKey struct{}
+
+// newClient builds a GitHub client from the token requireToken stored in the
+// request context. It does not resolve tokens itself.
 func newClient(r *http.Request, d *Deps) *gh.Client {
-	token := r.Header.Get("X-GitHub-Token")
-	if token == "" && !d.RequireClientToken {
-		token = d.GithubToken
-	}
+	token, _ := r.Context().Value(tokenCtxKey{}).(string)
 	if d.HTTPClient != nil {
 		return gh.NewWithClient(token, d.GithubAPIURL, d.HTTPClient)
 	}
@@ -118,6 +119,11 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// nocache=1 is for the Python /api/benchmark: it must time a real upstream
+	// fetch, not a cache hit (Issue #276). Nothing is read from or written to
+	// the cache on this path.
+	noCache := r.URL.Query().Get("nocache") == "1"
+
 	parsed := parseGitHubURL(rawURL)
 	client := newClient(r, d)
 
@@ -132,7 +138,7 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 	switch parsed.typ {
 	case urlTypeUser:
 		u := parsed.username
-		v, cached, err := fromCache(d.Cache, r.Context(), client.TokenFingerprint+":activity:"+strings.ToLower(u),
+		v, cached, err := fromCacheOpt(noCache, d.Cache, r.Context(), client.TokenFingerprint+":activity:"+strings.ToLower(u),
 			func(ctx context.Context) (*model.UserActivity, error) { return client.GetUserActivity(ctx, u) })
 		if err == nil {
 			v.Cached = cached
@@ -142,7 +148,7 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 	case urlTypeRepo:
 		u, repo := parsed.username, parsed.repo
 		key := fmt.Sprintf("%s:repo:%s/%s", client.TokenFingerprint, strings.ToLower(u), strings.ToLower(repo))
-		v, cached, err := fromCache(d.Cache, r.Context(), key,
+		v, cached, err := fromCacheOpt(noCache, d.Cache, r.Context(), key,
 			func(ctx context.Context) (*model.RepoInfo, error) { return client.GetRepo(ctx, u, repo) })
 		if err == nil {
 			v.Cached = cached
@@ -152,7 +158,7 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 	case urlTypePR:
 		u, repo, num := parsed.username, parsed.repo, parsed.number
 		key := fmt.Sprintf("%s:pr:%s/%s/%d", client.TokenFingerprint, strings.ToLower(u), strings.ToLower(repo), num)
-		v, cached, err := fromCache(d.Cache, r.Context(), key,
+		v, cached, err := fromCacheOpt(noCache, d.Cache, r.Context(), key,
 			func(ctx context.Context) (*model.PRInfo, error) { return client.GetPR(ctx, u, repo, num) })
 		if err == nil {
 			v.Cached = cached
@@ -162,7 +168,7 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 	case urlTypeIssue:
 		u, repo, num := parsed.username, parsed.repo, parsed.number
 		key := fmt.Sprintf("%s:issue:%s/%s/%d", client.TokenFingerprint, strings.ToLower(u), strings.ToLower(repo), num)
-		v, cached, err := fromCache(d.Cache, r.Context(), key,
+		v, cached, err := fromCacheOpt(noCache, d.Cache, r.Context(), key,
 			func(ctx context.Context) (*model.IssueInfo, error) { return client.GetIssue(ctx, u, repo, num) })
 		if err == nil {
 			v.Cached = cached
@@ -332,6 +338,16 @@ type partialResult interface {
 // that a truly stuck fetch doesn't leak the goroutine forever.
 const fetchTimeout = 30 * time.Second
 
+// fromCacheOpt behaves like fromCache, except that when noCache is set it
+// calls fetch directly and never touches the cache (always cached=false).
+func fromCacheOpt[T any](noCache bool, c *cache.Cache, ctx context.Context, key string, fetch func(context.Context) (*T, error)) (*T, bool, error) {
+	if noCache {
+		v, err := fetch(ctx)
+		return v, false, err
+	}
+	return fromCache(c, ctx, key, fetch)
+}
+
 func fromCache[T any](c *cache.Cache, ctx context.Context, key string, fetch func(context.Context) (*T, error)) (*T, bool, error) {
 	var dst T
 	if c.Get(key, &dst) {
@@ -406,16 +422,21 @@ func writeGitHubError(w http.ResponseWriter, err error) {
 	// GitHub timed out). Surface those distinctly instead of a generic 502,
 	// which would otherwise mask "the request context ended" as "upstream is
 	// broken".
+	//
+	// err.Error() may embed the full upstream URL, resolved IP and port
+	// (*url.Error), so it is logged server-side only and the client gets a
+	// fixed message.
+	log.Printf("upstream request failed: %v", err)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusGatewayTimeout, err.Error())
+		writeError(w, http.StatusGatewayTimeout, "upstream request timed out")
 	case errors.Is(err, context.Canceled):
 		// 499 (Client Closed Request) is the de facto convention (nginx) for
 		// "the client went away before we finished"; net/http has no matching
 		// constant.
-		writeError(w, 499, err.Error())
+		writeError(w, 499, "request canceled")
 	default:
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadGateway, "upstream request failed")
 	}
 }
 

@@ -1,10 +1,15 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -351,6 +356,40 @@ func TestWriteGitHubErrorPreservesOtherStatusCodes(t *testing.T) {
 	}
 }
 
+// TestWriteGitHubErrorHidesNonGitHubErrorDetails verifies that non-gh errors
+// (e.g. *url.Error carrying internal host/IP) are not echoed to the client.
+func TestWriteGitHubErrorHidesNonGitHubErrorDetails(t *testing.T) {
+	dial := &url.Error{
+		Op:  "Get",
+		URL: "https://ghe.internal.example:8443/api/v3/user?token=secret",
+		Err: errors.New("dial tcp 10.1.2.3:8443: connect: connection refused"),
+	}
+	cases := []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"default", dial, http.StatusBadGateway},
+		{"deadline", fmt.Errorf("%w: %w", dial, context.DeadlineExceeded), http.StatusGatewayTimeout},
+		{"canceled", fmt.Errorf("%w: %w", dial, context.Canceled), 499},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			writeGitHubError(w, tc.err)
+			if w.Code != tc.code {
+				t.Fatalf("status = %d, want %d", w.Code, tc.code)
+			}
+			body := w.Body.String()
+			for _, leak := range []string{"ghe.internal", "10.1.2.3", "8443", "secret"} {
+				if strings.Contains(body, leak) {
+					t.Errorf("body leaks %q: %s", leak, body)
+				}
+			}
+		})
+	}
+}
+
 // TestAnalyzeCachesSecondRequest verifies fromCache actually short-circuits
 // the upstream call on a repeat request for the same key.
 func TestAnalyzeCachesSecondRequest(t *testing.T) {
@@ -379,6 +418,54 @@ func TestAnalyzeCachesSecondRequest(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("upstream /users/octocat called %d times, want 1 (second request should hit cache)", calls)
+	}
+}
+
+// TestAnalyzeNoCacheBypassesCache verifies Issue #276: nocache=1 always
+// fetches upstream, reports cached=false, and neither reads nor writes the cache.
+func TestAnalyzeNoCacheBypassesCache(t *testing.T) {
+	calls := 0
+	_, r := newTestDeps(t, func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		switch req.URL.Path {
+		case "/users/octocat":
+			calls++
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "octocat", "public_repos": 1})
+		case "/users/octocat/events/public", "/users/octocat/repos":
+			_ = json.NewEncoder(w).Encode([]any{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/analyze?url=https://github.com/octocat&nocache=1", nil)
+		req.Header.Set("X-GitHub-Token", "abc")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("request %d: status = %d, body=%s", i, w.Code, w.Body.String())
+		}
+		var body struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Data["cached"] == true {
+			t.Errorf("request %d: nocache=1 must not report cached=true", i)
+		}
+	}
+	if calls != 3 {
+		t.Errorf("upstream /users/octocat called %d times, want 3 (nocache must bypass cache)", calls)
+	}
+
+	// The bypassed calls must not have populated the cache either.
+	req := httptest.NewRequest(http.MethodGet, "/api/analyze?url=https://github.com/octocat", nil)
+	req.Header.Set("X-GitHub-Token", "abc")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	if calls != 4 {
+		t.Errorf("after nocache calls, a normal request should miss the cache; calls = %d, want 4", calls)
 	}
 }
 

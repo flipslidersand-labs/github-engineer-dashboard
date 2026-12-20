@@ -1,3 +1,5 @@
+import dataclasses
+import uuid
 from unittest.mock import patch
 
 import httpx
@@ -268,6 +270,19 @@ def test_healthz_public(client):
     assert r.json()["status"] == "ok"
 
 
+@pytest.mark.parametrize("path", ["/", "/healthz"])
+def test_security_headers_present(client, path):
+    r = client.get(path)
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.headers["Referrer-Policy"] == "no-referrer"
+    assert r.headers["X-Frame-Options"] == "DENY"
+    csp = r.headers["Content-Security-Policy-Report-Only"]
+    assert "default-src 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert "base-uri 'none'" in csp
+    assert "https://avatars.githubusercontent.com" in csp
+
+
 def test_response_includes_request_id_header(client):
     r = client.get("/healthz")
     assert r.status_code == 200
@@ -280,6 +295,24 @@ def test_incoming_request_id_is_echoed_back(client):
     r = client.get("/healthz", headers={"X-Request-ID": "test-fixed-id-123"})
     assert r.status_code == 200
     assert r.headers["X-Request-ID"] == "test-fixed-id-123"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["has space", "request_id=forged x", "a" * 65, "a" * 129, "bad/char"],
+)
+def test_invalid_incoming_request_id_is_replaced(client, bad):
+    r = client.get("/healthz", headers={"X-Request-ID": bad})
+    assert r.status_code == 200
+    rid = r.headers["X-Request-ID"]
+    assert rid != bad
+    assert uuid.UUID(rid)
+
+
+def test_max_length_incoming_request_id_is_kept(client):
+    rid = "a" * 64
+    r = client.get("/healthz", headers={"X-Request-ID": rid})
+    assert r.headers["X-Request-ID"] == rid
 
 
 def test_request_id_differs_across_requests_without_incoming_header(client):
@@ -884,6 +917,100 @@ def test_benchmark_repo(client):
     assert body["python_ms"] >= 0
 
 
+def _benchmark_with_go_failure(tmp_path, exc):
+    secret_url = "http://internal-go.secret.example:9999"
+    counter: dict = {}
+    app = create_app(dataclasses.replace(_settings(tmp_path), go_backend_url=secret_url))
+
+    def override_client(_token: str = Depends(require_token)):
+        gh = _mock_github(counter, token=_token)
+        try:
+            yield gh
+        finally:
+            gh.close()
+
+    app.dependency_overrides[get_client] = override_client
+    with TestClient(app) as c, patch("httpx.get", side_effect=exc):
+        r = c.get(
+            "/api/benchmark?url=https://github.com/octocat",
+            headers={"X-GitHub-Token": "abc"},
+        )
+    return r, secret_url
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (
+            httpx.ConnectError("conn refused http://internal-go.secret.example:9999/api"),
+            "connect_error",
+        ),
+        (httpx.ReadTimeout("timed out http://internal-go.secret.example:9999/api"), "timeout"),
+        (RuntimeError("boom http://internal-go.secret.example:9999"), "error"),
+    ],
+)
+def test_benchmark_go_error_is_short_class_without_url(tmp_path, exc, expected):
+    r, secret_url = _benchmark_with_go_failure(tmp_path, exc)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["go_error"] == expected
+    assert "secret" not in r.text
+    assert secret_url not in r.text
+
+
+def test_benchmark_go_error_http_status(tmp_path):
+    req = httpx.Request("GET", "http://internal-go.secret.example:9999/api/analyze")
+    resp = httpx.Response(502, request=req)
+    exc = httpx.HTTPStatusError("bad gateway", request=req, response=resp)
+    r, _ = _benchmark_with_go_failure(tmp_path, exc)
+    assert r.json()["go_error"] == "http_502"
+    assert "secret" not in r.text
+
+
+def _benchmark_with_go_response(tmp_path, payload):
+    counter: dict = {}
+    app = create_app(dataclasses.replace(_settings(tmp_path), go_backend_url="http://go.test"))
+
+    def override_client(_token: str = Depends(require_token)):
+        gh = _mock_github(counter, token=_token)
+        try:
+            yield gh
+        finally:
+            gh.close()
+
+    app.dependency_overrides[get_client] = override_client
+    req = httpx.Request("GET", "http://go.test/api/analyze")
+    resp = httpx.Response(200, json=payload, request=req)
+    with TestClient(app) as c, patch("httpx.get", return_value=resp) as mget:
+        r = c.get(
+            "/api/benchmark?url=https://github.com/octocat",
+            headers={"X-GitHub-Token": "abc"},
+        )
+    return r, mget
+
+
+def test_benchmark_asks_go_to_skip_cache_and_states_basis(tmp_path):
+    r, mget = _benchmark_with_go_response(
+        tmp_path, {"type": "user", "url": "u", "data": {"cached": False}}
+    )
+    assert mget.call_args.kwargs["params"]["nocache"] == "1"
+    body = r.json()
+    assert body["go_ms"] is not None
+    assert body["go_error"] is None
+    assert "uncached" in body["python_basis"]
+    assert "round trip" in body["go_basis"]
+
+
+def test_benchmark_discards_go_timing_served_from_cache(tmp_path):
+    r, _ = _benchmark_with_go_response(
+        tmp_path, {"type": "user", "url": "u", "data": {"cached": True}}
+    )
+    body = r.json()
+    assert body["go_ms"] is None
+    assert body["speedup"] is None
+    assert body["go_error"] == "cached"
+
+
 def test_benchmark_unsupported_url(client):
     h = {"X-GitHub-Token": "abc"}
     r = client.get("/api/benchmark?url=https://example.com/foo", headers=h)
@@ -1021,3 +1148,35 @@ def test_review_rate_limit_zero_disables(tmp_path):
     with TestClient(app) as c:
         for _ in range(3):
             assert c.get(_REVIEW_URL).status_code != 429
+
+
+_BENCH_URL = "/api/benchmark?url=https://github.com/torvalds/linux"
+
+
+def test_benchmark_rate_limited_per_ip(tmp_path):
+    app = create_app(_settings(tmp_path, benchmark_rate_limit_per_min=2))
+
+    def override_client(_token: str = Depends(require_token)):
+        gh = _mock_github({}, token=_token)
+        try:
+            yield gh
+        finally:
+            gh.close()
+
+    app.dependency_overrides[get_client] = override_client
+    h = {"X-GitHub-Token": "abc"}
+    with TestClient(app) as c:
+        assert c.get(_BENCH_URL, headers=h).status_code == 200
+        assert c.get(_BENCH_URL, headers=h).status_code == 200
+        r = c.get(_BENCH_URL, headers=h)
+        assert r.status_code == 429
+        assert "Retry-After" in r.headers
+        # other endpoints are not limited
+        assert c.get("/api/rate-limit", headers=h).status_code == 200
+
+
+def test_benchmark_rate_limit_zero_disables(tmp_path):
+    app = create_app(_settings(tmp_path, benchmark_rate_limit_per_min=0))
+    with TestClient(app) as c:
+        for _ in range(3):
+            assert c.get(_BENCH_URL).status_code != 429

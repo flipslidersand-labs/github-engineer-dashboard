@@ -83,11 +83,16 @@ func TestCorsMiddlewareHandlesOptionsPreflight(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodOptions, "/api/rate-limit", nil)
 	req.Header.Set("Origin", "https://allowed.example.com")
+	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 
-	if w.Code != http.StatusNoContent {
-		t.Errorf("status = %d, want 204 for OPTIONS preflight", w.Code)
+	// go-chi/cors answers a valid preflight with 200 (previously a hand-rolled 204).
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 for OPTIONS preflight", w.Code)
+	}
+	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://allowed.example.com" {
+		t.Errorf("Access-Control-Allow-Origin = %q, want the allowed origin", got)
 	}
 }
 

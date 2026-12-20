@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/cors"
 
 	"github.com/flipslidersand/github-engineer-dashboard/backend-go/internal/cache"
 	"github.com/flipslidersand/github-engineer-dashboard/backend-go/internal/handler"
@@ -111,33 +112,37 @@ func getenvi(key string, fallback int) int {
 // #123: that combination lets any third-party site ride on the operator's
 // token) and no origins are reflected instead.
 func corsMiddleware(origins string, hasServerToken bool) func(http.Handler) http.Handler {
-	allowed := map[string]bool{}
+	var allowed []string
+	wildcard := false
 	for _, o := range strings.Split(origins, ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			allowed[o] = true
+		o = strings.TrimSpace(o)
+		switch o {
+		case "":
+		case "*":
+			wildcard = true
+		default:
+			allowed = append(allowed, o)
 		}
 	}
-	wildcard := allowed["*"]
 	if wildcard && hasServerToken {
 		log.Println("CORS_ORIGINS=\"*\" ignored: GITHUB_TOKEN fallback is set, refusing to reflect arbitrary origins")
 		wildcard = false
-		delete(allowed, "*")
 	}
 
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			origin := r.Header.Get("Origin")
-			if origin != "" && (wildcard || allowed[origin]) {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "X-GitHub-Token, Content-Type")
-				w.Header().Set("Vary", "Origin")
-			}
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
+	// go-chi/cors treats an empty AllowedOrigins as "allow all", so with
+	// nothing to allow we must not install it at all.
+	if !wildcard && len(allowed) == 0 {
+		return func(next http.Handler) http.Handler { return next }
 	}
+
+	opts := cors.Options{
+		AllowedOrigins: allowed,
+		AllowedMethods: []string{http.MethodGet, http.MethodOptions},
+		AllowedHeaders: []string{"X-GitHub-Token", "Content-Type"},
+	}
+	if wildcard {
+		// Reflect the request origin (as before) rather than emitting a literal "*".
+		opts.AllowOriginFunc = func(_ *http.Request, _ string) bool { return true }
+	}
+	return cors.Handler(opts)
 }
