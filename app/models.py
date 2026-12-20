@@ -153,6 +153,10 @@ class BenchmarkResult(BaseModel):
     speedup: float | None = None  # python_ms / go_ms; >1 means Go is faster
     go_available: bool = False
     go_error: str | None = None  # set when go_backend_url was configured but the call failed
+    # What each time measures (Issue #276), so the numbers are not read as equal-footing
+    # server-side times. Both are uncached; Go additionally includes the network round trip.
+    python_basis: str = "uncached GitHub fetch inside the Python process"
+    go_basis: str = "uncached GitHub fetch in Go, plus Python-to-Go HTTP round trip (nocache=1)"
 
 
 class Health(BaseModel):
