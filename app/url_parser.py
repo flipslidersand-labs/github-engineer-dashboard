@@ -25,11 +25,11 @@ _NUMBER_RE = re.compile(r"[0-9]+")
 
 
 def is_valid_owner(name: str) -> bool:
-    return bool(_OWNER_RE.match(name))
+    return bool(_OWNER_RE.fullmatch(name))
 
 
 def is_valid_repo(name: str) -> bool:
-    return bool(_REPO_RE.match(name)) and name not in (".", "..")
+    return bool(_REPO_RE.fullmatch(name)) and name not in (".", "..")
 
 
 class UrlType(str, Enum):
