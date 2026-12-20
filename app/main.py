@@ -572,12 +572,22 @@ def _register_routes(app: FastAPI) -> None:
                     go_headers["X-Request-ID"] = request_id
                 resp = _httpx.get(
                     f"{settings.go_backend_url}/api/analyze",
-                    params={"url": url},
+                    # nocache=1: time a real upstream fetch, not a Go cache hit.
+                    params={"url": url, "nocache": "1"},
                     headers=go_headers,
                     timeout=30.0,
                 )
                 resp.raise_for_status()
-                go_ms = round((time.perf_counter() - t1) * 1000, 1)
+                elapsed_ms = round((time.perf_counter() - t1) * 1000, 1)
+                # An older Go build ignores nocache; never report a cache hit as a timing.
+                try:
+                    served_from_cache = resp.json().get("data", {}).get("cached") is True
+                except Exception:
+                    served_from_cache = False
+                if served_from_cache:
+                    go_error = "cached"
+                else:
+                    go_ms = elapsed_ms
             except Exception as exc:
                 # Return only a short class; the raw exception text carries the
                 # backend URL/host, so it stays in the log (Issue #235).

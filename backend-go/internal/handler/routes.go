@@ -118,6 +118,11 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// nocache=1 is for the Python /api/benchmark: it must time a real upstream
+	// fetch, not a cache hit (Issue #276). Nothing is read from or written to
+	// the cache on this path.
+	noCache := r.URL.Query().Get("nocache") == "1"
+
 	parsed := parseGitHubURL(rawURL)
 	client := newClient(r, d)
 
@@ -132,7 +137,7 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 	switch parsed.typ {
 	case urlTypeUser:
 		u := parsed.username
-		v, cached, err := fromCache(d.Cache, r.Context(), client.TokenFingerprint+":activity:"+strings.ToLower(u),
+		v, cached, err := fromCacheOpt(noCache, d.Cache, r.Context(), client.TokenFingerprint+":activity:"+strings.ToLower(u),
 			func(ctx context.Context) (*model.UserActivity, error) { return client.GetUserActivity(ctx, u) })
 		if err == nil {
 			v.Cached = cached
@@ -142,7 +147,7 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 	case urlTypeRepo:
 		u, repo := parsed.username, parsed.repo
 		key := fmt.Sprintf("%s:repo:%s/%s", client.TokenFingerprint, strings.ToLower(u), strings.ToLower(repo))
-		v, cached, err := fromCache(d.Cache, r.Context(), key,
+		v, cached, err := fromCacheOpt(noCache, d.Cache, r.Context(), key,
 			func(ctx context.Context) (*model.RepoInfo, error) { return client.GetRepo(ctx, u, repo) })
 		if err == nil {
 			v.Cached = cached
@@ -152,7 +157,7 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 	case urlTypePR:
 		u, repo, num := parsed.username, parsed.repo, parsed.number
 		key := fmt.Sprintf("%s:pr:%s/%s/%d", client.TokenFingerprint, strings.ToLower(u), strings.ToLower(repo), num)
-		v, cached, err := fromCache(d.Cache, r.Context(), key,
+		v, cached, err := fromCacheOpt(noCache, d.Cache, r.Context(), key,
 			func(ctx context.Context) (*model.PRInfo, error) { return client.GetPR(ctx, u, repo, num) })
 		if err == nil {
 			v.Cached = cached
@@ -162,7 +167,7 @@ func (d *Deps) analyze(w http.ResponseWriter, r *http.Request) {
 	case urlTypeIssue:
 		u, repo, num := parsed.username, parsed.repo, parsed.number
 		key := fmt.Sprintf("%s:issue:%s/%s/%d", client.TokenFingerprint, strings.ToLower(u), strings.ToLower(repo), num)
-		v, cached, err := fromCache(d.Cache, r.Context(), key,
+		v, cached, err := fromCacheOpt(noCache, d.Cache, r.Context(), key,
 			func(ctx context.Context) (*model.IssueInfo, error) { return client.GetIssue(ctx, u, repo, num) })
 		if err == nil {
 			v.Cached = cached
@@ -331,6 +336,16 @@ type partialResult interface {
 // fetch (see fromCache) — long enough for a real upstream call, short enough
 // that a truly stuck fetch doesn't leak the goroutine forever.
 const fetchTimeout = 30 * time.Second
+
+// fromCacheOpt behaves like fromCache, except that when noCache is set it
+// calls fetch directly and never touches the cache (always cached=false).
+func fromCacheOpt[T any](noCache bool, c *cache.Cache, ctx context.Context, key string, fetch func(context.Context) (*T, error)) (*T, bool, error) {
+	if noCache {
+		v, err := fetch(ctx)
+		return v, false, err
+	}
+	return fromCache(c, ctx, key, fetch)
+}
 
 func fromCache[T any](c *cache.Cache, ctx context.Context, key string, fetch func(context.Context) (*T, error)) (*T, bool, error) {
 	var dst T

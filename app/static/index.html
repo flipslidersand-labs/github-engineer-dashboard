@@ -555,6 +555,10 @@ function renderBenchmark(d) {
       ${goRowHtml}
     </div>
     ${speedupHtml}
+    <div class="meta" style="margin-top:10px;">
+      計測内容 — Python: ${esc(d.python_basis || '')} / Go: ${esc(d.go_basis || '')}
+    </div>
+    ${d.go_error === 'cached' ? '<div class="meta" style="color:#e3b341;">Go がキャッシュから返したため Go の時間は除外しました</div>' : ''}
     ${historyHtml}
   `);
 }
