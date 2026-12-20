@@ -22,6 +22,7 @@ import re
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 
@@ -124,6 +125,8 @@ async def lifespan(app: FastAPI):
     # redirect isn't followed and _get sees the (often empty-bodied) 301
     # response itself as a "success" (< 400) — see Issue #157.
     app.state.http_client = httpx.Client(timeout=10.0, follow_redirects=True)
+    app.state.review_hits = {}
+    app.state.benchmark_hits = {}
     try:
         yield
     finally:
@@ -226,7 +229,8 @@ def require_token(
     return token
 
 
-_REVIEW_LOCK = threading.Lock()
+_RATE_LIMIT_LOCK = threading.Lock()
+_RATE_LIMIT_SWEEP_SIZE = 1024
 
 
 def _rate_limit(request: Request, limit: int, bucket: str, detail: str) -> None:
@@ -234,25 +238,28 @@ def _rate_limit(request: Request, limit: int, bucket: str, detail: str) -> None:
 
     Keyed on the socket peer address; X-Forwarded-For is deliberately not trusted
     (spoofable). Behind a reverse proxy all clients share the proxy's bucket.
+    Buckets (dict[ip, deque[float]]) are created in lifespan.
     """
     if limit <= 0:
         return
     now = time.monotonic()
     ip = request.client.host if request.client else "unknown"
-    with _REVIEW_LOCK:
-        hits = request.app.state.__dict__.setdefault(bucket, {})
-        for k in [k for k, v in hits.items() if not v or now - v[-1] >= 60]:
-            del hits[k]  # bound memory: drop idle IPs
-        recent = [t for t in hits.get(ip, []) if now - t < 60]
-        if len(recent) >= limit:
-            retry = max(1, int(60 - (now - recent[0])) + 1)
+    with _RATE_LIMIT_LOCK:
+        hits: dict[str, deque[float]] = getattr(request.app.state, bucket)
+        if len(hits) > _RATE_LIMIT_SWEEP_SIZE:  # bound memory: drop idle IPs
+            for k in [k for k, v in hits.items() if not v or now - v[-1] >= 60]:
+                del hits[k]
+        window = hits.setdefault(ip, deque())
+        while window and now - window[0] >= 60:
+            window.popleft()
+        if len(window) >= limit:
+            retry = max(1, int(60 - (now - window[0])) + 1)
             raise HTTPException(
                 status_code=429,
                 detail=detail,
                 headers={"Retry-After": str(retry)},
             )
-        recent.append(now)
-        hits[ip] = recent
+        window.append(now)
 
 
 def review_rate_limit(request: Request, settings: Settings = Depends(get_settings)) -> None:
@@ -474,18 +481,10 @@ def _register_routes(app: FastAPI) -> None:
         number = int(parsed.params["number"])
 
         cache_key = f"{client.token_fingerprint}:review:{username.lower()}/{repo.lower()}/{number}"
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return ReviewResult(**{**cached, "cached": True})
 
-        # Serialize concurrent misses for the same PR: the review call is a
-        # paid LLM request, so two simultaneous requests for the same PR must
-        # not trigger two of them.
-        with cache.lock_for(cache_key):
-            cached = cache.get(cache_key)
-            if cached is not None:
-                return ReviewResult(**{**cached, "cached": True})
-
+        # _cache_fetch serializes concurrent misses for the same PR: the review
+        # call is a paid LLM request, so it must not run twice.
+        def fetch() -> dict:
             pr_title = client.get_pr_title(username, repo, number)
             diff = client.get_pr_diff(username, repo, number)
             try:
@@ -497,15 +496,14 @@ def _register_routes(app: FastAPI) -> None:
                     )
             except RuntimeError as exc:
                 raise HTTPException(status_code=502, detail=str(exc))
-
-            raw = {
+            return {
                 "url": url,
                 "pr_number": number,
                 "pr_title": pr_title,
                 "markdown": markdown,
             }
-            cache.set(cache_key, raw)
-            return ReviewResult(**{**raw, "cached": False})
+
+        return _cache_fetch(cache, cache_key, fetch, ReviewResult)
 
     @app.get(
         "/api/benchmark",
