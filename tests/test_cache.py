@@ -1,3 +1,5 @@
+import sqlite3
+
 from app.cache import SQLiteCache
 
 
@@ -75,3 +77,35 @@ def test_lock_for_same_key_returns_same_lock_while_held(tmp_path):
     cache = SQLiteCache(str(tmp_path / "c.db"))
     a = cache.lock_for("k")
     assert cache.lock_for("k") is a
+
+
+class _BrokenConn:
+    def execute(self, *a, **k):
+        raise sqlite3.OperationalError("database is locked")
+
+    def commit(self):
+        raise sqlite3.OperationalError("database is locked")
+
+    def close(self):
+        pass
+
+
+def test_corrupt_value_is_miss_and_row_dropped(tmp_path):
+    cache = SQLiteCache(str(tmp_path / "c.db"))
+    cache.set("k", {"a": 1})
+    cache._conn.execute("UPDATE cache SET value = ? WHERE key = ?", ("{broken", "k"))
+    cache._conn.commit()
+    assert cache.get("k") is None
+    assert cache._conn.execute("SELECT COUNT(*) FROM cache").fetchone()[0] == 0
+
+
+def test_set_sqlite_error_is_swallowed(tmp_path):
+    cache = SQLiteCache(str(tmp_path / "c.db"))
+    cache._conn = _BrokenConn()
+    cache.set("k", {"a": 1})  # must not raise
+
+
+def test_get_sqlite_error_returns_none(tmp_path):
+    cache = SQLiteCache(str(tmp_path / "c.db"))
+    cache._conn = _BrokenConn()
+    assert cache.get("k") is None
