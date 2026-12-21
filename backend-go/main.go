@@ -37,6 +37,8 @@ func main() {
 		// Issue #158: when set, X-GitHub-Token is mandatory (no GITHUB_TOKEN fallback).
 		RequireClientToken: envBool("REQUIRE_CLIENT_TOKEN"),
 		GithubAPIURL:       getenv("GITHUB_API_URL", "https://api.github.com"),
+		// Issue #243: per-IP cap on /api/* (0 = off).
+		RateLimitPerMin: getenvNonNeg("API_RATE_LIMIT_PER_MIN", 30),
 		// Shared across requests so GitHub API calls reuse pooled connections
 		// instead of a fresh TCP/TLS handshake per request (Issue #128).
 		HTTPClient: &http.Client{Timeout: 10 * time.Second},
@@ -95,6 +97,16 @@ func envBool(key string) bool {
 		return true
 	}
 	return false
+}
+
+// getenvNonNeg is like getenvi but accepts 0 (used to switch a limit off).
+func getenvNonNeg(key string, fallback int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return fallback
 }
 
 func getenvi(key string, fallback int) int {
