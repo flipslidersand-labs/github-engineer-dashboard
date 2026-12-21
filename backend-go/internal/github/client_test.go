@@ -288,9 +288,22 @@ func TestGetIssueAggregatesTimelineAndLabels(t *testing.T) {
 				{
 					"event": "cross-referenced",
 					"source": map[string]any{
-						"issue": map[string]any{"number": 10, "pull_request": map[string]any{}},
+						"issue": map[string]any{
+							"number": 10, "pull_request": map[string]any{},
+							"repository": map[string]any{"full_name": "Octocat/Hello"},
+						},
 					},
 				},
+				{
+					"event": "cross-referenced",
+					"source": map[string]any{
+						"issue": map[string]any{
+							"number": 12, "pull_request": map[string]any{},
+							"repository": map[string]any{"full_name": "other/repo"},
+						},
+					},
+				},
+				{"event": "cross-referenced", "source": nil},
 				{"event": "labeled"},
 			})
 		default:

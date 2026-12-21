@@ -150,6 +150,46 @@ def test_get_issue_marks_partial_when_timeline_fetch_fails():
     assert issue["partial"] is True
 
 
+def test_get_pr_null_user_does_not_crash():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/o/r/pulls/1":
+            return httpx.Response(
+                200,
+                json={
+                    "number": 1,
+                    "title": "t",
+                    "state": "open",
+                    "user": None,
+                    "base": {"ref": "main"},
+                    "head": {"ref": "feat"},
+                    "created_at": "2026-08-01T00:00:00Z",
+                },
+            )
+        return httpx.Response(200, json=[])
+
+    pr = make_client(handler).get_pr("o", "r", 1)
+    assert pr["author"] == "ghost"
+
+
+def test_get_issue_null_user_does_not_crash():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/repos/o/r/issues/1":
+            return httpx.Response(
+                200,
+                json={
+                    "number": 1,
+                    "title": "t",
+                    "state": "open",
+                    "user": None,
+                    "created_at": "2026-08-01T00:00:00Z",
+                },
+            )
+        return httpx.Response(200, json=[])
+
+    issue = make_client(handler).get_issue("o", "r", 1)
+    assert issue["author"] == "ghost"
+
+
 def test_error_raises_github_error():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"message": "Not Found"})

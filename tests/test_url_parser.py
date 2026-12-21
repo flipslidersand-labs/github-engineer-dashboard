@@ -1,4 +1,6 @@
-from app.url_parser import UrlType, parse_github_url
+import pytest
+
+from app.url_parser import UrlType, is_valid_owner, is_valid_repo, parse_github_url
 
 
 def test_valid_user_url():
@@ -92,3 +94,13 @@ def test_valid_issue_number_still_parses():
     result = parse_github_url("https://github.com/torvalds/linux/issues/42")
     assert result.type == UrlType.ISSUE
     assert result.params["number"] == "42"
+
+
+@pytest.mark.parametrize("value", ["foo\n", "foo\r", "foo\r\n"])
+def test_owner_with_trailing_newline_rejected(value):
+    assert not is_valid_owner(value)
+
+
+@pytest.mark.parametrize("value", ["foo\n", "foo\r", "foo\r\n"])
+def test_repo_with_trailing_newline_rejected(value):
+    assert not is_valid_repo(value)
