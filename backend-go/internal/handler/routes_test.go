@@ -421,6 +421,54 @@ func TestAnalyzeCachesSecondRequest(t *testing.T) {
 	}
 }
 
+// TestAnalyzeNoCacheBypassesCache verifies Issue #276: nocache=1 always
+// fetches upstream, reports cached=false, and neither reads nor writes the cache.
+func TestAnalyzeNoCacheBypassesCache(t *testing.T) {
+	calls := 0
+	_, r := newTestDeps(t, func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		switch req.URL.Path {
+		case "/users/octocat":
+			calls++
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "octocat", "public_repos": 1})
+		case "/users/octocat/events/public", "/users/octocat/repos":
+			_ = json.NewEncoder(w).Encode([]any{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/analyze?url=https://github.com/octocat&nocache=1", nil)
+		req.Header.Set("X-GitHub-Token", "abc")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("request %d: status = %d, body=%s", i, w.Code, w.Body.String())
+		}
+		var body struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Data["cached"] == true {
+			t.Errorf("request %d: nocache=1 must not report cached=true", i)
+		}
+	}
+	if calls != 3 {
+		t.Errorf("upstream /users/octocat called %d times, want 3 (nocache must bypass cache)", calls)
+	}
+
+	// The bypassed calls must not have populated the cache either.
+	req := httptest.NewRequest(http.MethodGet, "/api/analyze?url=https://github.com/octocat", nil)
+	req.Header.Set("X-GitHub-Token", "abc")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	if calls != 4 {
+		t.Errorf("after nocache calls, a normal request should miss the cache; calls = %d, want 4", calls)
+	}
+}
+
 // TestAnalyzeDoesNotCachePartialUserActivity verifies Issue #153: a
 // UserActivity built from a failed repos-pagination sub-fetch is marked
 // partial and must not be cached, so a repeat request re-fetches instead of

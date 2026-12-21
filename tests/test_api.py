@@ -91,7 +91,13 @@ def _mock_github(counter: dict, token: str = "test-token") -> GitHubClient:
                 json=[
                     {
                         "event": "cross-referenced",
-                        "source": {"issue": {"number": 99, "pull_request": {"url": "..."}}},
+                        "source": {
+                            "issue": {
+                                "number": 99,
+                                "pull_request": {"url": "..."},
+                                "repository": {"full_name": "torvalds/linux"},
+                            }
+                        },
                     },
                 ],
             )
@@ -513,6 +519,49 @@ def test_analyze_issue_url(client):
     assert d["labels"] == ["bug"]
     assert d["related_prs"] == [99]
     assert d["cached"] is False
+
+
+def test_get_issue_related_prs_same_repo_only():
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/torvalds/linux/issues/5":
+            return httpx.Response(
+                200, json={"number": 5, "title": "t", "state": "open", "labels": []}
+            )
+        if path == "/repos/torvalds/linux/issues/5/timeline":
+            pr = {"url": "..."}
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "event": "cross-referenced",
+                        "source": {
+                            "issue": {
+                                "number": 12,
+                                "pull_request": pr,
+                                "repository": {"full_name": "Torvalds/Linux"},
+                            }
+                        },
+                    },
+                    {
+                        "event": "cross-referenced",
+                        "source": {
+                            "issue": {
+                                "number": 13,
+                                "pull_request": pr,
+                                "repository": {"full_name": "other/repo"},
+                            }
+                        },
+                    },
+                    {"event": "cross-referenced", "source": None},
+                    {"event": "cross-referenced", "source": {"issue": None}},
+                ],
+            )
+        return httpx.Response(404, json={"message": "not found"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    result = GitHubClient("token", client=http).get_issue("torvalds", "linux", 5)
+    assert result["related_prs"] == [12]
 
 
 # ── Issue #153: degraded sub-fetches are marked partial and never cached ────
@@ -965,6 +1014,50 @@ def test_benchmark_go_error_http_status(tmp_path):
     r, _ = _benchmark_with_go_failure(tmp_path, exc)
     assert r.json()["go_error"] == "http_502"
     assert "secret" not in r.text
+
+
+def _benchmark_with_go_response(tmp_path, payload):
+    counter: dict = {}
+    app = create_app(dataclasses.replace(_settings(tmp_path), go_backend_url="http://go.test"))
+
+    def override_client(_token: str = Depends(require_token)):
+        gh = _mock_github(counter, token=_token)
+        try:
+            yield gh
+        finally:
+            gh.close()
+
+    app.dependency_overrides[get_client] = override_client
+    req = httpx.Request("GET", "http://go.test/api/analyze")
+    resp = httpx.Response(200, json=payload, request=req)
+    with TestClient(app) as c, patch("httpx.get", return_value=resp) as mget:
+        r = c.get(
+            "/api/benchmark?url=https://github.com/octocat",
+            headers={"X-GitHub-Token": "abc"},
+        )
+    return r, mget
+
+
+def test_benchmark_asks_go_to_skip_cache_and_states_basis(tmp_path):
+    r, mget = _benchmark_with_go_response(
+        tmp_path, {"type": "user", "url": "u", "data": {"cached": False}}
+    )
+    assert mget.call_args.kwargs["params"]["nocache"] == "1"
+    body = r.json()
+    assert body["go_ms"] is not None
+    assert body["go_error"] is None
+    assert "uncached" in body["python_basis"]
+    assert "round trip" in body["go_basis"]
+
+
+def test_benchmark_discards_go_timing_served_from_cache(tmp_path):
+    r, _ = _benchmark_with_go_response(
+        tmp_path, {"type": "user", "url": "u", "data": {"cached": True}}
+    )
+    body = r.json()
+    assert body["go_ms"] is None
+    assert body["speedup"] is None
+    assert body["go_error"] == "cached"
 
 
 def test_benchmark_unsupported_url(client):
