@@ -8,6 +8,16 @@ Ships two backends — Python (FastAPI) and Go — so you can compare their late
 GitHub API で任意の URL（ユーザー / リポジトリ / PR / Issue）を分析・可視化するダッシュボード。  
 Python (FastAPI) と Go の 2 バックエンドを搭載し、レイテンシを直接比較できる。
 
+## Status / 現状
+
+- Updated: 2026-12-26
+- Stage: The Python and Go backends are both implemented. The public Render deployment returned 404 when checked in September 2026 and appears to be down. No releases yet.
+- Next: Check the Render services, redeploy, and confirm they respond (#108).
+
+- 更新日: 2026-12-26
+- 段階: Python 版と Go 版の分析機能はできている。ただし公開先の Render は 2026 年 9 月の確認で 404 を返し、止まっているとみられる。リリースは無い。
+- 次にやること: Render の状態を確かめ、再デプロイして動作を確認する(#108)。
+
 ## Demo / デモ
 
 > **Recording guide / 録画手順**: [docs/recording-guide.md](docs/recording-guide.md)
