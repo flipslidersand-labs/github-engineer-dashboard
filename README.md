@@ -18,6 +18,11 @@ Python (FastAPI) と Go の 2 バックエンドを搭載し、レイテンシ�
 - 段階: Python 版と Go 版の分析機能はできている。ただし公開先の Render は 2026 年 9 月の確認で 404 を返し、止まっているとみられる。リリースは無い。
 - 次にやること: Render の状態を確かめ、再デプロイして動作を確認する(#108)。
 
+## Analysis / 分析
+
+- [Analysis](docs/analysis.md) (Japanese): guidelines for changes, assessment, and improvements / 改修の指針・観点別の評価・改善点
+- [Metrics](docs/metrics.csv): weekly commits, pull requests, and issues / 週ごとのコミット・PR・Issue など
+
 ## Demo / デモ
 
 > **Recording guide / 録画手順**: [docs/recording-guide.md](docs/recording-guide.md)
